@@ -67,13 +67,16 @@ Use `CHUNK_SIZE` and `NUM_QUESTIONS` to control costs.
 ### Generate Q&A from a PDF
 
 ```bash
-python pdf2qa.py <pdf-file> <num-questions>
+python pdf2qa.py <pdf-file> <num-questions> [-o output.csv]
 ```
 
 Example:
 ```bash
 python pdf2qa.py document.pdf 100
+python pdf2qa.py document.pdf 100 -o results.csv
 ```
+
+All arguments are optional — omit them to fall back to the constants defined in `pdf2qa.py` (`PDF_PATH`, `NUM_QUESTIONS`, `OUTPUT_PATH`).
 
 This will:
 1. Extract all text from `document.pdf`
@@ -161,4 +164,4 @@ Each chunk = one API call. Reduce `NUM_QUESTIONS` or increase `CHUNK_SIZE` to sp
 
 ## License
 
-This project is provided as-is. Use and modify freely.
+MIT — see [LICENSE](LICENSE).

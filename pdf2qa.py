@@ -1,6 +1,7 @@
 import os
 import csv
 import json
+import argparse
 import textwrap
 import anthropic
 import pdfplumber
@@ -16,6 +17,15 @@ OUTPUT_PATH = "dataset.csv"
 
 MAX_TOKENS = 8192
 CHUNK_SIZE = 10_000
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse CLI args, falling back to module-level defaults when omitted."""
+    parser = argparse.ArgumentParser(description="Generate a Q&A dataset from a PDF using Claude.")
+    parser.add_argument("pdf_file", nargs="?", default=PDF_PATH, help=f"Input PDF file (default: {PDF_PATH})")
+    parser.add_argument("num_questions", nargs="?", type=int, default=NUM_QUESTIONS, help=f"Target Q&A pairs to generate (default: {NUM_QUESTIONS})")
+    parser.add_argument("-o", "--output", default=OUTPUT_PATH, help=f"Output CSV file (default: {OUTPUT_PATH})")
+    return parser.parse_args()
 
 
 def extract_text(pdf_path: str) -> str:
@@ -127,7 +137,12 @@ def write_csv(rows: list[dict[str, str]], output_path: str) -> None:
 
 def main() -> None:
     """Extract text from PDF, generate Q&A pairs, and save to CSV."""
-    text: str = extract_text(PDF_PATH)
+    args = parse_args()
+    pdf_path = args.pdf_file
+    num_questions = args.num_questions
+    output_path = args.output
+
+    text: str = extract_text(pdf_path)
     if not text.strip():
         raise ValueError("[ERROR] No text extractable from PDF (might be scanned).")
 
@@ -135,12 +150,12 @@ def main() -> None:
     n_chunks = len(chunks)
     print(f"[INFO] Chunks generated: {n_chunks}")
 
-    if NUM_QUESTIONS < n_chunks:
-        chunks = chunks[:NUM_QUESTIONS]
-        n_chunks = NUM_QUESTIONS
+    if num_questions < n_chunks:
+        chunks = chunks[:num_questions]
+        n_chunks = num_questions
         print(f"[INFO] Reduced to {n_chunks} chunks (questions < original chunks).")
 
-    distribution = distribute_questions(NUM_QUESTIONS, n_chunks)
+    distribution = distribute_questions(num_questions, n_chunks)
     print(f"[INFO] Question distribution per chunk: {distribution}")
 
     api_key = ANTHROPIC_API_KEY
@@ -160,12 +175,12 @@ def main() -> None:
             if q and a:
                 all_rows.append({"question": q, "answer": a})
 
-    print(f"\n[INFO] Q&A pairs generated: {len(all_rows)} / {NUM_QUESTIONS} requested")
+    print(f"\n[INFO] Q&A pairs generated: {len(all_rows)} / {num_questions} requested")
 
     if not all_rows:
         raise RuntimeError("[ERROR] No Q&A pairs generated. Check the PDF and API key.")
 
-    write_csv(all_rows, OUTPUT_PATH)
+    write_csv(all_rows, output_path)
 
 
 if __name__ == "__main__":
