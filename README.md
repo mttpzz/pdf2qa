@@ -16,6 +16,25 @@ This project is also published as a Claude skill on Agensi: **[agensi.io/skills/
 
 The skill packaging lives in [`skill/pdf2qa/`](skill/pdf2qa/) (SKILL.md, standalone scripts, references). It is a separate copy of the scripts, so changes made here must be copied there by hand.
 
+### Project vs skill
+
+Both versions produce the same CSV and use the same Q&A logic and fixes. They differ in how they are configured and run:
+
+| | Project (this repo) | Skill (`skill/pdf2qa/`) |
+|---|---|---|
+| Entry points | `pdf2qa.py`, `onepdf.py` | `scripts/pdf2qa.py`, `scripts/merge_pdfs.py` |
+| Configuration | `.env` file and environment variables (`PDF_PATH`, `NUM_QUESTIONS`, `OUTPUT_PATH`, `ANTHROPIC_MODEL`) | Command-line flags only. Reads `ANTHROPIC_API_KEY` and optionally `ANTHROPIC_MODEL` from the environment. Never reads `.env`. |
+| Model | `ANTHROPIC_MODEL` is required. No default: if unset, the first API call fails. | Defaults to `claude-haiku-5-5` if neither `--model` nor `ANTHROPIC_MODEL` is set. |
+| `MAX_TOKENS` / `CHUNK_SIZE` | Constants in `pdf2qa.py` | Flags: `--max-tokens`, `--chunk-size` |
+| Dry run | Not available | `--dry-run` shows chunks, question distribution and approximate token counts, with no API calls |
+| Existing output file | Overwritten without warning | Refused unless `--overwrite` is given |
+| Merge tool | `onepdf.py`: constants at the top of the file, depends on `pypdf` and `tqdm` | `merge_pdfs.py`: flags (`--input-dir`, `-o`, `--sort`, `--overwrite`), depends on `pypdf` only |
+| Console output | Unicode symbols and arrows | Plain ASCII |
+| Dependencies | `requirements.txt` (also `python-dotenv`, `tqdm`) | `anthropic`, `pdfplumber`, and `pypdf` for merging |
+| Packaging | Plain repository | Self-contained folder with `SKILL.md`, references and template, shared through Agensi |
+
+Use the project if you run it yourself with a `.env` file. Use the skill if you want to run it through Claude with the steps and checks in `SKILL.md`.
+
 ## Installation
 
 1. Clone the repository:
