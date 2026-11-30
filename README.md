@@ -1,4 +1,4 @@
-# PDF to Q&A
+# PDF 2 Q&A
 
 Automatically generate question-answer datasets from PDF documents using Claude AI. Useful for creating training data, study materials, or fine-tuning datasets.
 
