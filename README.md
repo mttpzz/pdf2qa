@@ -10,6 +10,12 @@ Automatically generate question-answer datasets from PDF documents using Claude 
 - **Merge multiple PDFs** — combine several PDF files into a single document before processing
 - **CSV export** — outputs a clean dataset with question and answer columns
 
+## Agensi skill
+
+This project is also published as a Claude skill on Agensi: **[agensi.io/skills/pdf2qa](https://www.agensi.io/skills/pdf2qa)**.
+
+The skill packaging lives in [`skill/pdf2qa/`](skill/pdf2qa/) (SKILL.md, standalone scripts, references). It is a separate copy of the scripts, so changes made here must be copied there by hand.
+
 ## Installation
 
 1. Clone the repository:
