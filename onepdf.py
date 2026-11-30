@@ -64,7 +64,7 @@ def main() -> None:
     if ok:
         print(f"\n  Included files ({len(ok)}):")
         for name, pages in ok:
-            print(f"    • {name}  →  {pages} pag.")
+            print(f"    • {name}  →  {pages} pages")
 
     if errors:
         print(f"\n  ⚠️  Files with errors ({len(errors)}):")

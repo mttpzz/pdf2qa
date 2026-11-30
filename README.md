@@ -131,7 +131,7 @@ Claude may generate Q&A in languages other than English. The script accepts thes
 Example (Italian response):
 ```json
 [
-  {"domanda": "Qual è il tema principale?", "risposta": "Il documento tratta..."},
+  {"domanda": "What is the main topic?", "risposta": "The document discusses..."},
   {"question": "What is the main topic?", "answer": "The document discusses..."}
 ]
 ```
