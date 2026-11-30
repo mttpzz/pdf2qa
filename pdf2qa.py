@@ -11,11 +11,11 @@ load_dotenv()
 ANTHROPIC_MODEL: str | None = os.getenv('ANTHROPIC_MODEL')
 ANTHROPIC_API_KEY: str | None = os.getenv('ANTHROPIC_API_KEY')
 
-PDF_PATH = "dataset.pdf"
-NUM_QUESTIONS = 5000
-OUTPUT_PATH = "dataset.csv"
+PDF_PATH: str = os.getenv('PDF_PATH', 'dataset.pdf')
+NUM_QUESTIONS: int = int(os.getenv('NUM_QUESTIONS', '5000'))
+OUTPUT_PATH: str = os.getenv('OUTPUT_PATH', 'dataset.csv')
 
-MAX_TOKENS = 8192
+MAX_TOKENS = 16000
 CHUNK_SIZE = 10_000
 
 
@@ -97,7 +97,8 @@ def generate_qa_for_chunk(client: anthropic.Anthropic, chunk: str, n_questions: 
         messages=[{"role": "user", "content": prompt}],
     )
 
-    raw = response.content[0].text.strip()
+    # Adaptive thinking (on by default for Haiku 5.5) adds a thinking block before the text block.
+    raw = next(b.text for b in response.content if b.type == "text").strip()
 
     if raw.startswith("```"):
         raw = raw.split("```")[1]
