@@ -18,7 +18,7 @@ git clone https://github.com/mttpzz/pdf2qa.git
 cd pdf2qa
 ```
 
-2. Install dependencies:
+2. Install dependencies (Python 3.10+):
 ```bash
 pip install -r requirements.txt
 ```
@@ -31,33 +31,42 @@ cp .env.example .env
 
 ## Configuration
 
-Create a `.env` file with the following variables:
+Create a `.env` file (see `.env.example`):
 
 ```
 ANTHROPIC_API_KEY=your-api-key-here
-ANTHROPIC_MODEL=claude-3-5-sonnet-20241022
+ANTHROPIC_MODEL=claude-haiku-5-5
+PDF_PATH=dataset.pdf
+NUM_QUESTIONS=5000
+OUTPUT_PATH=dataset.csv
 ```
 
-Get your API key from [Anthropic Console](https://console.anthropic.com).
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `ANTHROPIC_API_KEY` | yes | — | Your Anthropic API key ([Console](https://console.anthropic.com)) |
+| `ANTHROPIC_MODEL` | yes | — | Claude model ID, e.g. `claude-haiku-5-5` |
+| `PDF_PATH` | no | `dataset.pdf` | Input PDF |
+| `NUM_QUESTIONS` | no | `5000` | Target number of Q&A pairs |
+| `OUTPUT_PATH` | no | `dataset.csv` | Output CSV |
+
+Environment variables are overridden by command-line arguments (see [Usage](#usage)).
 
 ### Customization
 
-Edit constants at the top of `pdf2qa.py` to control behavior:
+`MAX_TOKENS` and `CHUNK_SIZE` are constants at the top of `pdf2qa.py`:
 
 ```python
-PDF_PATH = "dataset.pdf"        # Input PDF file
-NUM_QUESTIONS = 5000            # Target Q&A pairs to generate
-OUTPUT_PATH = "dataset.csv"     # Output CSV file
+MAX_TOKENS = 16000              # Max Claude response length per chunk
 CHUNK_SIZE = 10_000             # Text chars per chunk (smaller = more focused, slower)
-MAX_TOKENS = 8192               # Max Claude response length
 ```
 
 **Note on CHUNK_SIZE:** Smaller chunks (5000) = more focused Q&A, more API calls. Larger chunks (20000) = broader context, fewer calls.
 
+**Note on MAX_TOKENS:** Each chunk asks for a JSON array of Q&A pairs in a single response. If the response is cut off by `MAX_TOKENS`, the chunk is skipped. Keep roughly 10–40 pairs per chunk.
+
 ### Pricing
 
-**This tool incurs Claude API costs.** Each PDF chunk generates an API call. Typical cost estimate:
-- 50-page PDF with 100 questions: ~$0.50–$2.00 (depends on chunk overlap)
+**This tool incurs Claude API costs.** Each PDF chunk generates an API call. Costs depend on the model you choose; Haiku is the cheapest option.
 - Monitor usage at [Anthropic Console](https://console.anthropic.com/account/usage)
 
 Use `CHUNK_SIZE` and `NUM_QUESTIONS` to control costs.
@@ -67,7 +76,7 @@ Use `CHUNK_SIZE` and `NUM_QUESTIONS` to control costs.
 ### Generate Q&A from a PDF
 
 ```bash
-python pdf2qa.py <pdf-file> <num-questions> [-o output.csv]
+python pdf2qa.py [pdf-file] [num-questions] [-o output.csv]
 ```
 
 Example:
@@ -76,15 +85,15 @@ python pdf2qa.py document.pdf 100
 python pdf2qa.py document.pdf 100 -o results.csv
 ```
 
-All arguments are optional — omit them to fall back to the constants defined in `pdf2qa.py` (`PDF_PATH`, `NUM_QUESTIONS`, `OUTPUT_PATH`).
+All arguments are optional. Omitted arguments fall back to `PDF_PATH`, `NUM_QUESTIONS` and `OUTPUT_PATH` from the environment (or their defaults).
 
 This will:
 1. Extract all text from `document.pdf`
-2. Split text into intelligent chunks
+2. Split text into chunks
 3. Generate 100 question-answer pairs using Claude
-4. Save results to `dataset.csv` with columns: `question`, `answer`
+4. Save results to the output CSV with columns: `question`, `answer`
 
-**Note:** If `dataset.csv` already exists, it will be overwritten.
+**Note:** If the output CSV already exists, it will be overwritten.
 
 ### Merge multiple PDFs
 
@@ -94,29 +103,30 @@ python onepdf.py
 
 This script:
 1. Finds all PDF files in the `pdf/` directory
-2. Merges them in alphabetical order
+2. Merges them by name (or by modification date)
 3. Saves the combined result as `dataset.pdf`
 
 You can customize the sort order and output path by editing the variables at the top of `onepdf.py`:
 - `FOLDER` — directory to scan for PDFs
 - `OUTPUT` — output file path
-- `SORT_BY` — sort by "name" (alphabetic) or "mtime" (modification date)
+- `SORT_BY` — sort by `"name"` (alphabetic) or `"mtime"` (modification date)
 
 ## Output
 
-`dataset.csv` contains two columns:
+The output CSV contains two columns:
 
 | question | answer |
 |----------|--------|
 | What is the main topic of this document? | The document discusses... |
 | How does the system work? | The system operates by... |
 
+Cells that start with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheet apps do not run them as formulas.
+
 ### Multi-Language Support
 
-Claude may generate Q&A in languages other than English. The script automatically handles:
-- English: `question`, `answer` fields
-- Italian: `domanda`, `risposta` fields
-- Other languages: Column names preserved as-is
+Claude may generate Q&A in languages other than English. The script accepts these field names:
+- English: `question`, `answer`
+- Italian: `domanda`, `risposta`
 
 Example (Italian response):
 ```json
@@ -126,7 +136,7 @@ Example (Italian response):
 ]
 ```
 
-Both are correctly exported to the output CSV with their original field names normalized to `question`/`answer`.
+Both are exported to the CSV with the field names normalized to `question`/`answer`.
 
 ## Performance & Time Estimates
 
@@ -141,12 +151,15 @@ Each chunk = one API call. Reduce `NUM_QUESTIONS` or increase `CHUNK_SIZE` to sp
 
 | Issue | Cause | Solution |
 |-------|-------|----------|
-| `FileNotFoundError: dataset.pdf` | PDF file missing | Run `python onepdf.py` or place PDF in current directory |
-| `ANTHROPIC_API_KEY not set` | Missing `.env` file | Create `.env` and add `ANTHROPIC_API_KEY=...` |
-| `response not parseable` | Claude returned invalid JSON | Normal for some chunks; quality Q&A still saved. Increase `MAX_TOKENS` if frequent. |
-| `No text extractable from PDF` | PDF is image-only (scanned) | Use OCR tool first (e.g., Tesseract, Pytesseract) |
-| `Empty dataset.csv` | All chunks failed to parse | Check PDF quality and API key; try reducing `CHUNK_SIZE` |
-| API timeout / rate limits | Too many simultaneous requests | Add delay between chunks or use cheaper model (`claude-3-haiku-*`) |
+| `[ERROR] File not found: ...` | PDF path wrong or file missing | Check `PDF_PATH` or pass the PDF as the first argument |
+| `[ERROR] Environment variable ANTHROPIC_API_KEY not set.` | Missing `.env` or key | Create `.env` and add `ANTHROPIC_API_KEY=...` |
+| `400 ... model: Input should be a valid string` | `ANTHROPIC_MODEL` not set | Add `ANTHROPIC_MODEL=claude-haiku-5-5` to `.env` |
+| `[WARN] ... response not parseable` | Claude returned invalid JSON | Chunk skipped; the rest is still saved. Increase `MAX_TOKENS` if frequent. |
+| `[WARN] ... no text in response` | Response had only thinking (e.g. hit `MAX_TOKENS`) | Chunk skipped. Increase `MAX_TOKENS`. |
+| `[ERROR] No text extractable from PDF` | PDF is image-only (scanned) | Use OCR first (e.g., Tesseract, Pytesseract) |
+| `[ERROR] No Q&A pairs generated` | All chunks failed | No CSV is written. Check the PDF, API key and model; try a smaller `CHUNK_SIZE` |
+| `UnicodeEncodeError` on Windows when output is redirected | Console encoding is not UTF-8 | Run with `PYTHONIOENCODING=utf-8` |
+| API timeout / rate limits | Too many simultaneous requests | Retry later, or lower `NUM_QUESTIONS` |
 
 ## Notes
 
@@ -158,9 +171,9 @@ Each chunk = one API call. Reduce `NUM_QUESTIONS` or increase `CHUNK_SIZE` to sp
 
 ## Requirements
 
-- Python 3.8+
+- Python 3.10+
 - Anthropic API key (paid account)
-- Dependencies listed in `requirements.txt`
+- Dependencies listed in `requirements.txt` (pinned versions)
 
 ## License
 
