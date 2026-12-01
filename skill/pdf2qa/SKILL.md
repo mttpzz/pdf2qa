@@ -2,7 +2,7 @@
 name: pdf2qa
 description: Generates a question-answer CSV dataset from a PDF using an LLM API (Claude, OpenAI, Gemini or a compatible server), and merges several PDF files into one. Use when the user asks to turn a PDF into Q&A pairs, study material or fine-tuning data, or to combine PDF files before processing them.
 summary: Turn a PDF into a question-answer CSV with Claude, OpenAI or Gemini, and merge PDFs first if needed.
-version: 1.1.0
+version: 1.1.1
 tags: [pdf, qa, dataset, claude, openai, gemini, fine-tuning]
 keywords: [pdf to qa, question answer dataset, pdf merge, csv export, claude api, openai api, gemini api]
 use_cases: ["Create study questions from a textbook", "Build a fine-tuning dataset from documentation", "Merge scanned chapters into one PDF before generating Q&A"]
