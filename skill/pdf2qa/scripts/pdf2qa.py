@@ -1,32 +1,35 @@
 #!/usr/bin/env python3
-"""Generate a question-answer dataset (CSV) from a PDF using the Claude API.
+"""Generate a question-answer dataset (CSV) from a PDF using an LLM API.
 
-Standalone script. Reads ANTHROPIC_API_KEY (required) and ANTHROPIC_MODEL
-(optional) from the environment. The only network access is the Anthropic API.
+Standalone script. It reads API keys and settings from environment variables only
+(it never reads a .env file). Supported providers: Anthropic (Claude), OpenAI,
+Google Gemini, and any OpenAI-compatible server (local or hosted).
+
+Provider choice: --provider or LLM_PROVIDER if set; otherwise the first provider
+whose key is set, in this order: Anthropic, OpenAI, Gemini. The script always
+prints the choice and the other key variables it found.
 
 Examples:
     python pdf2qa.py document.pdf --dry-run
     python pdf2qa.py document.pdf 100 -o qa.csv
+    python pdf2qa.py document.pdf 100 --provider openai --model gpt-6-luna
 """
 
 import argparse
 import csv
 import json
 import os
+import re
 import sys
 import textwrap
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    import anthropic
     import pdfplumber
 except ImportError as exc:
-    sys.exit(
-        f"[ERROR] Missing dependency: {exc.name}. "
-        "Install with: pip install anthropic==0.102.0 pdfplumber==0.11.10"
-    )
+    sys.exit(f"[ERROR] Missing dependency: {exc.name}. Install with: pip install pdfplumber==0.11.10")
 
-DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_NUM_QUESTIONS = 100
 DEFAULT_OUTPUT = "dataset.csv"
 DEFAULT_CHUNK_SIZE = 10_000
@@ -34,40 +37,202 @@ DEFAULT_MAX_TOKENS = 16_000
 WARN_PAIRS_PER_CHUNK = 60
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
+PROVIDERS = ("anthropic", "openai", "gemini", "openai-compatible")
+AUTO_ORDER = ("anthropic", "openai", "gemini")
+KEY_VARS = {
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "openai": ("OPENAI_API_KEY",),
+    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+}
+DEFAULT_MODELS = {
+    "anthropic": "claude-haiku-5-5",
+    "openai": "gpt-6-luna",
+    "gemini": "gemini-3.5-flash-lite",
+    "openai-compatible": None,  # no default: the server defines its own model names
+}
+SDK_PINS = {
+    "anthropic": "anthropic==0.102.0",
+    "openai": "openai==2.36.0",
+    "gemini": "google-genai==2.3.0",
+}
+
+
+class ConfigError(Exception):
+    """Raised when the provider, key or model cannot be determined."""
+
+
+@dataclass
+class ProviderConfig:
+    name: str
+    model: str
+    api_key: str | None
+    key_var: str | None
+    base_url: str | None
+
+
+def _first_set(names: tuple[str, ...]) -> str | None:
+    for name in names:
+        if os.getenv(name):
+            return name
+    return None
+
+
+def resolve_provider(provider_flag: str | None, model_flag: str | None, base_url_flag: str | None) -> tuple[ProviderConfig, list[str]]:
+    """Choose provider, key and model. Returns the config and the other key variables found."""
+    explicit = (provider_flag or os.getenv("LLM_PROVIDER") or "").strip().lower()
+    key_found = {p: _first_set(KEY_VARS[p]) for p in AUTO_ORDER}
+
+    if explicit:
+        if explicit not in PROVIDERS:
+            raise ConfigError(f"Unknown provider '{explicit}'. Use one of: {', '.join(PROVIDERS)}.")
+        provider = explicit
+    else:
+        candidates = [p for p in AUTO_ORDER if key_found[p]]
+        if not candidates:
+            names = ", ".join(v for p in AUTO_ORDER for v in KEY_VARS[p])
+            raise ConfigError(
+                f"No API key found. Set one of: {names}. "
+                "For a local or compatible server, set LLM_PROVIDER=openai-compatible and LLM_BASE_URL."
+            )
+        provider = candidates[0]
+
+    if provider == "openai-compatible":
+        base_url = base_url_flag or os.getenv("LLM_BASE_URL")
+        if not base_url:
+            raise ConfigError("Provider 'openai-compatible' needs a base URL: set LLM_BASE_URL or pass --base-url.")
+        key_var = _first_set(("LLM_API_KEY",))
+        api_key = os.getenv("LLM_API_KEY") or None
+    else:
+        base_url = None
+        key_var = key_found[provider]
+        if not key_var:
+            raise ConfigError(f"Provider '{provider}' selected, but none of these are set: {', '.join(KEY_VARS[provider])}.")
+        api_key = os.getenv(key_var)
+
+    model = model_flag or os.getenv("LLM_MODEL")
+    if not model and provider == "anthropic":
+        model = os.getenv("ANTHROPIC_MODEL")  # legacy variable, still honoured for Anthropic
+    model = model or DEFAULT_MODELS[provider]
+    if not model:
+        raise ConfigError("No model set: pass --model or set LLM_MODEL.")
+
+    other_vars = [key_found[p] for p in AUTO_ORDER if p != provider and key_found[p]]
+    return ProviderConfig(provider, model, api_key, key_var, base_url), other_vars
+
+
+def _strip_userinfo(url: str) -> str:
+    """Remove user:password@ from a URL so it can be printed safely."""
+    return re.sub(r"//[^/@]*@", "//", url)
+
+
+def redact(message: str, secret: str | None) -> str:
+    """Remove the API key from text before printing it (SDK errors can echo parts of a request)."""
+    return message.replace(secret, "[REDACTED]") if secret else message
+
+
+def describe_choice(cfg: ProviderConfig, other_vars: list[str]) -> None:
+    """Print the choice. Never prints key values."""
+    source = f"from {cfg.key_var}" if cfg.key_var else "from LLM_PROVIDER or --provider"
+    line = f"[INFO] Provider: {cfg.name} ({source}), model: {cfg.model}"
+    if cfg.base_url:
+        safe_url = _strip_userinfo(cfg.base_url)
+        line += f", base URL: {safe_url}"
+    print(line)
+    if cfg.base_url and cfg.base_url.lower().startswith("http://"):
+        host = _strip_userinfo(cfg.base_url).split("://", 1)[1].split("/", 1)[0]
+        host = host[1:host.find("]")] if host.startswith("[") else host.split(":", 1)[0]
+        if host.lower() not in ("localhost", "127.0.0.1", "::1"):
+            print("[WARN] The base URL is not HTTPS: the document text and any API key are sent unencrypted.")
+    if other_vars:
+        print(f"[INFO] Other API keys are also set: {', '.join(other_vars)}. "
+              "Set LLM_PROVIDER or --provider to choose a different provider.")
+
+
+class LLMBackend:
+    """One object per provider. complete() returns (text or None, finish reason as a string)."""
+
+    def __init__(self, cfg: ProviderConfig):
+        self.cfg = cfg
+        try:
+            if cfg.name == "anthropic":
+                import anthropic
+                self.client = anthropic.Anthropic(api_key=cfg.api_key)
+            elif cfg.name in ("openai", "openai-compatible"):
+                from openai import OpenAI
+                self.client = OpenAI(api_key=cfg.api_key or "not-needed", base_url=cfg.base_url)
+            else:
+                from google import genai
+                self.client = genai.Client(api_key=cfg.api_key)
+        except ImportError as exc:
+            raise ConfigError(
+                f"SDK for '{cfg.name}' is not installed (missing module: {exc.name}). "
+                f"Install with: pip install {SDK_PINS['openai' if cfg.name == 'openai-compatible' else cfg.name]}"
+            ) from exc
+
+    def complete(self, prompt: str, max_tokens: int) -> tuple[str | None, str]:
+        name = self.cfg.name
+        if name == "anthropic":
+            response = self.client.messages.create(
+                model=self.cfg.model,
+                max_tokens=max_tokens,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            # Adaptive thinking can add a thinking block before the text block.
+            text = next((b.text for b in response.content if b.type == "text"), None)
+            return text, str(response.stop_reason or "")
+
+        if name in ("openai", "openai-compatible"):
+            # Compatible servers often accept only max_tokens; official OpenAI prefers max_completion_tokens.
+            limit = {"max_tokens": max_tokens} if name == "openai-compatible" else {"max_completion_tokens": max_tokens}
+            response = self.client.chat.completions.create(
+                model=self.cfg.model,
+                messages=[{"role": "user", "content": prompt}],
+                **limit,
+            )
+            if not response.choices:
+                return None, "no choices returned"
+            choice = response.choices[0]
+            return choice.message.content, str(choice.finish_reason or "")
+
+        from google.genai import types
+        response = self.client.models.generate_content(
+            model=self.cfg.model,
+            contents=prompt,
+            config=types.GenerateContentConfig(max_output_tokens=max_tokens),
+        )
+        candidates = response.candidates or []
+        if not candidates:
+            return None, "no candidates returned (prompt may have been blocked)"
+        candidate = candidates[0]
+        reason = str(candidate.finish_reason or "")
+        if candidate.content is None or not candidate.content.parts:
+            return None, reason
+        texts = [p.text for p in candidate.content.parts if getattr(p, "text", None)]
+        return ("".join(texts) if texts else None), reason
+
+
+def is_truncated(reason: str) -> bool:
+    upper = reason.upper()
+    return "LENGTH" in upper or "MAX_TOKENS" in upper
+
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Generate a question-answer CSV dataset from a PDF using Claude."
-    )
+    parser = argparse.ArgumentParser(description="Generate a question-answer CSV dataset from a PDF using an LLM API.")
     parser.add_argument("pdf_file", help="Input PDF file")
-    parser.add_argument(
-        "num_questions", nargs="?", type=int, default=DEFAULT_NUM_QUESTIONS,
-        help=f"Target number of Q&A pairs (default: {DEFAULT_NUM_QUESTIONS})",
-    )
-    parser.add_argument(
-        "-o", "--output", default=DEFAULT_OUTPUT,
-        help=f"Output CSV file (default: {DEFAULT_OUTPUT})",
-    )
-    parser.add_argument(
-        "--model", default=os.environ.get("ANTHROPIC_MODEL", DEFAULT_MODEL),
-        help=f"Claude model ID (default: ANTHROPIC_MODEL or {DEFAULT_MODEL})",
-    )
-    parser.add_argument(
-        "--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE,
-        help=f"Characters per text chunk (default: {DEFAULT_CHUNK_SIZE})",
-    )
-    parser.add_argument(
-        "--max-tokens", type=int, default=DEFAULT_MAX_TOKENS,
-        help=f"Max output tokens per API call (default: {DEFAULT_MAX_TOKENS})",
-    )
-    parser.add_argument(
-        "--dry-run", action="store_true",
-        help="Extract text and show the plan (chunks, distribution, estimates). No API calls.",
-    )
-    parser.add_argument(
-        "--overwrite", action="store_true",
-        help="Overwrite the output file if it already exists.",
-    )
+    parser.add_argument("num_questions", nargs="?", type=int, default=DEFAULT_NUM_QUESTIONS,
+                        help=f"Target number of Q&A pairs (default: {DEFAULT_NUM_QUESTIONS})")
+    parser.add_argument("-o", "--output", default=DEFAULT_OUTPUT, help=f"Output CSV file (default: {DEFAULT_OUTPUT})")
+    parser.add_argument("--provider", choices=PROVIDERS,
+                        help="LLM provider. Default: LLM_PROVIDER, else the first provider with a key set.")
+    parser.add_argument("--model", help="Model ID. Default: LLM_MODEL, then a per-provider default.")
+    parser.add_argument("--base-url", help="Base URL for openai-compatible servers (or LLM_BASE_URL).")
+    parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE,
+                        help=f"Characters per text chunk (default: {DEFAULT_CHUNK_SIZE}, minimum 500)")
+    parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS,
+                        help=f"Max output tokens per API call (default: {DEFAULT_MAX_TOKENS}, minimum 256)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Extract text and show the plan (provider, chunks, estimates). No API calls.")
+    parser.add_argument("--overwrite", action="store_true", help="Overwrite the output file if it already exists.")
     args = parser.parse_args()
     if args.num_questions < 1:
         parser.error("num_questions must be at least 1")
@@ -128,16 +293,8 @@ def strip_code_fence(raw: str) -> str:
     return raw.strip()
 
 
-def generate_qa_for_chunk(
-    client: anthropic.Anthropic,
-    model: str,
-    max_tokens: int,
-    chunk: str,
-    n_questions: int,
-    chunk_index: int,
-    total_chunks: int,
-) -> list:
-    """Ask Claude for Q&A pairs about one chunk. Returns the parsed JSON list, or [] on failure."""
+def generate_qa_for_chunk(backend: LLMBackend, chunk: str, n_questions: int, chunk_index: int, total_chunks: int, max_tokens: int) -> list:
+    """Ask the model for Q&A pairs about one chunk. Returns the parsed JSON list, or [] on failure."""
     prompt = textwrap.dedent(f"""
         Below is an excerpt from a document (section {chunk_index} of {total_chunks}).
         Generate exactly {n_questions} question-answer pairs based ONLY on the content of this excerpt.
@@ -162,26 +319,18 @@ def generate_qa_for_chunk(
         Now generate the {n_questions} question-answer pairs as JSON:
     """).strip()
 
-    response = client.messages.create(
-        model=model,
-        max_tokens=max_tokens,
-        messages=[{"role": "user", "content": prompt}],
-    )
-
-    # With adaptive thinking (on by default for some models) the response can contain
-    # a thinking block before the text block. Use the first text block only.
-    text_block = next((b.text for b in response.content if b.type == "text"), None)
-    if text_block is None:
-        print(f"\n[WARN] Chunk {chunk_index}: no text in response "
-              f"(stop_reason={response.stop_reason}). Chunk skipped.")
+    text, reason = backend.complete(prompt, max_tokens)
+    if text is None:
+        print(f"\n[WARN] Chunk {chunk_index}: no text in response (finish reason: {reason}). Chunk skipped.")
+        if is_truncated(reason):
+            print("       The output limit was reached. Raise --max-tokens.")
         return []
 
-    raw = strip_code_fence(text_block)
+    raw = strip_code_fence(text)
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        print(f"\n[WARN] Chunk {chunk_index}: response not parseable ({exc}). "
-              f"Chunk skipped (stop_reason={response.stop_reason}).")
+        print(f"\n[WARN] Chunk {chunk_index}: response not parseable ({exc}). Chunk skipped.")
         print(f"       Raw response (first 300 chars): {raw[:300]}")
         return []
     if not isinstance(data, list):
@@ -203,18 +352,17 @@ def extract_pairs(items: list) -> list[dict[str, str]]:
     return rows
 
 
-def neutralize_formula(value: str) -> str:
+def neutralize_formula(value: object) -> str:
     """Prefix cells that spreadsheet apps would run as formulas (CSV injection)."""
-    return "'" + value if value.startswith(FORMULA_PREFIXES) else value
+    s = str(value)
+    return "'" + s if s.startswith(FORMULA_PREFIXES) else s
 
 
 def write_csv(rows: list[dict[str, str]], output_path: Path) -> None:
     with open(output_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=["question", "answer"])
         writer.writeheader()
-        writer.writerows(
-            {k: neutralize_formula(v) for k, v in row.items()} for row in rows
-        )
+        writer.writerows({k: neutralize_formula(v) for k, v in row.items()} for row in rows)
     print(f"[OK] CSV saved to: {output_path} ({len(rows)} rows)")
 
 
@@ -231,6 +379,16 @@ def main() -> int:
               "Use --overwrite to replace it, or choose another name with -o.")
         return 1
 
+    cfg: ProviderConfig | None = None
+    try:
+        cfg, other_vars = resolve_provider(args.provider, args.model, args.base_url)
+        describe_choice(cfg, other_vars)
+    except ConfigError as exc:
+        if not args.dry_run:
+            print(f"[ERROR] {exc}")
+            return 1
+        print(f"[WARN] {exc} (dry run continues; a real run would stop here.)")
+
     text = extract_text(pdf_path)
     if not text.strip():
         print("[ERROR] No text extractable from PDF (it may be scanned). Run OCR first.")
@@ -246,35 +404,41 @@ def main() -> int:
     print(f"[INFO] Question distribution per chunk: {distribution}")
     if max(distribution) > WARN_PAIRS_PER_CHUNK:
         print(f"[WARN] {max(distribution)} pairs per chunk is above {WARN_PAIRS_PER_CHUNK}; "
-              "the JSON response may be truncated. Lower num_questions or raise chunk-size.")
+              "the JSON response may be truncated. Lower num_questions or raise --chunk-size.")
 
-    approx_input_tokens = len(text) // 4
-    approx_output_tokens = args.num_questions * 100
-    print(f"[INFO] Estimate (approximate): ~{approx_input_tokens:,} input tokens, "
-          f"~{approx_output_tokens:,} output tokens, {len(chunks)} API calls, model {args.model}.")
+    approx_input = len(text) // 4
+    approx_output = args.num_questions * 100
+    print(f"[INFO] Estimate (approximate): ~{approx_input:,} input tokens, ~{approx_output:,} output tokens, "
+          f"{len(chunks)} API calls.")
 
     if args.dry_run:
         print("[INFO] Dry run: no API calls made.")
         return 0
 
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        print("[ERROR] Environment variable ANTHROPIC_API_KEY is not set.")
+    try:
+        backend = LLMBackend(cfg)
+    except ConfigError as exc:
+        print(f"[ERROR] {exc}")
         return 1
 
-    client = anthropic.Anthropic(api_key=api_key)
     all_rows: list[dict[str, str]] = []
     n_chunks = len(chunks)
     for i, (chunk, n_q) in enumerate(zip(chunks, distribution), 1):
         print(f"[INFO] Chunk {i}/{n_chunks}: generating {n_q} questions...")
-        items = generate_qa_for_chunk(
-            client, args.model, args.max_tokens, chunk, n_q, i, n_chunks
-        )
+        try:
+            items = generate_qa_for_chunk(backend, chunk, n_q, i, n_chunks, args.max_tokens)
+        except Exception as exc:
+            if i == 1:
+                print(f"[ERROR] First API call failed ({type(exc).__name__}): {redact(str(exc), cfg.api_key)}")
+                print("        Check the model name, the API key and --max-tokens.")
+                return 1
+            print(f"[WARN] Chunk {i}: API error ({type(exc).__name__}): {redact(str(exc), cfg.api_key)}. Chunk skipped.")
+            continue
         all_rows.extend(extract_pairs(items))
 
     print(f"\n[INFO] Q&A pairs generated: {len(all_rows)} / {args.num_questions} requested")
     if not all_rows:
-        print("[ERROR] No Q&A pairs generated. Check the PDF, API key and model. No file written.")
+        print("[ERROR] No Q&A pairs generated. Check the PDF, the API key and the model. No file written.")
         return 1
 
     write_csv(all_rows, output_path)

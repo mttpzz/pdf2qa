@@ -1,10 +1,10 @@
 ---
 name: pdf2qa
-description: Generates a question-answer CSV dataset from a PDF using the Claude API, and merges several PDF files into one. Use when the user asks to turn a PDF into Q&A pairs, study material or fine-tuning data, or to combine PDF files before processing them.
-summary: Turn a PDF into a question-answer CSV with Claude, and merge PDFs first if needed.
-version: 1.0.0
-tags: [pdf, qa, dataset, claude, fine-tuning]
-keywords: [pdf to qa, question answer dataset, pdf merge, csv export, claude api]
+description: Generates a question-answer CSV dataset from a PDF using an LLM API (Claude, OpenAI, Gemini or a compatible server), and merges several PDF files into one. Use when the user asks to turn a PDF into Q&A pairs, study material or fine-tuning data, or to combine PDF files before processing them.
+summary: Turn a PDF into a question-answer CSV with Claude, OpenAI or Gemini, and merge PDFs first if needed.
+version: 1.1.0
+tags: [pdf, qa, dataset, claude, openai, gemini, fine-tuning]
+keywords: [pdf to qa, question answer dataset, pdf merge, csv export, claude api, openai api, gemini api]
 use_cases: ["Create study questions from a textbook", "Build a fine-tuning dataset from documentation", "Merge scanned chapters into one PDF before generating Q&A"]
 ---
 
@@ -26,21 +26,39 @@ Two scripts are included:
 
 - The PDF is scanned images with no text layer. Run OCR first; this skill does not perform OCR.
 - The user wants answers from outside the document. The script only uses the text of the PDF.
-- The document is confidential and the user has not confirmed that its text may be sent to the Anthropic API.
+- The document is confidential and the user has not confirmed that its text may be sent to the chosen provider.
 
 ## Prerequisites
 
 1. Python 3.10 or newer.
-2. Dependencies, installed once:
+2. Dependencies, installed once. Install the SDK of the provider the user will use:
    ```bash
-   pip install anthropic==0.102.0 pdfplumber==0.11.10 pypdf==6.13.1
+   pip install pdfplumber==0.11.10 pypdf==6.13.1
+   pip install anthropic==0.102.0        # for Anthropic (Claude)
+   pip install openai==2.36.0            # for OpenAI, and for OpenAI-compatible servers
+   pip install google-genai==2.3.0       # for Google Gemini
    ```
-3. The environment variable `ANTHROPIC_API_KEY` set in the user's own environment.
-   - Never ask the user to paste the API key into the chat.
-   - Never print, log, or write the key to a file.
-   - Never read or create a `.env` file to get the key.
-   - If the key is missing, the script stops with an error. Tell the user to set it and try again.
-4. `ANTHROPIC_MODEL` is optional. If it is not set, the script uses `claude-haiku-5-5`.
+3. An API key for at least one provider, set in the user's own environment:
+   - `ANTHROPIC_API_KEY` for Anthropic
+   - `OPENAI_API_KEY` for OpenAI
+   - `GEMINI_API_KEY` or `GOOGLE_API_KEY` for Gemini
+   - `LLM_API_KEY` for an OpenAI-compatible server, only if that server needs one
+   - Never ask the user to paste a key into the chat.
+   - Never print, log, or write a key to a file.
+   - Never read or create a `.env` file to get a key. The script does not read `.env`.
+   - If no key is found, the script stops with an error that names the variables it checked. Tell the user to set one and try again.
+4. Optional settings, from the environment or flags: `LLM_PROVIDER`, `LLM_MODEL`, `LLM_BASE_URL`.
+
+## How the provider is chosen
+
+The script chooses in this order:
+1. `--provider`, if given.
+2. `LLM_PROVIDER`, if set.
+3. Otherwise the first provider whose key is set: Anthropic, then OpenAI, then Gemini.
+
+`openai-compatible` is never chosen automatically; it needs `--provider openai-compatible` (or `LLM_PROVIDER`) and `--base-url` (or `LLM_BASE_URL`).
+
+If more than one key is set, the script prints a notice listing the other keys. Treat this as important: the document text goes to the chosen provider. Before a real run, show the user which provider and model were chosen and ask them to confirm, or ask them to choose with `--provider`.
 
 ## Workflow
 
@@ -56,8 +74,8 @@ Follow these steps in order.
    ```bash
    python scripts/pdf2qa.py <file.pdf> <num_questions> --dry-run
    ```
-   This reads the PDF and makes no API calls. It shows the number of chunks, the questions per chunk, and approximate token counts.
-4. **Confirm before spending credit.** Show the user the dry-run summary: number of questions, chunks, approximate tokens, and the model. Wait for explicit approval before the real run.
+   This reads the PDF and makes no API calls. It shows the provider, the model, the key variable used, the number of chunks, the questions per chunk, and approximate token counts.
+4. **Confirm before spending credit.** Show the user the dry-run summary: provider, model, number of questions, chunks, approximate tokens, and any other keys that were found. Wait for explicit approval before the real run.
 5. **Run.** After approval:
    ```bash
    python scripts/pdf2qa.py <file.pdf> <num_questions> -o <output.csv>
@@ -67,7 +85,7 @@ Follow these steps in order.
    - Compare the number of rows in the CSV with the number requested. A small surplus is normal because of rounding per chunk.
    - Check for `[WARN]` lines. A chunk that was skipped is reported with its number and reason. Skipped chunks mean fewer rows, not a broken file.
    - Open three random rows and confirm each answer is supported by the document.
-7. **Report.** Tell the user the output path, the row count, any skipped chunks, and the spot-check result.
+7. **Report.** Tell the user the provider used, the output path, the row count, any skipped chunks, and the spot-check result.
 
 ## Parameters
 
@@ -78,10 +96,12 @@ Follow these steps in order.
 | `pdf_file` | required | Input PDF |
 | `num_questions` | `100` | Target number of Q&A pairs |
 | `-o`, `--output` | `dataset.csv` | Output CSV path |
-| `--model` | `ANTHROPIC_MODEL` or `claude-haiku-5-5` | Claude model ID |
+| `--provider` | `LLM_PROVIDER`, else first key found | `anthropic`, `openai`, `gemini` or `openai-compatible` |
+| `--model` | `LLM_MODEL`, else a per-provider default | Model ID. Defaults: `claude-haiku-5-5`, `gpt-6-luna`, `gemini-3.5-flash-lite`. No default for `openai-compatible`. |
+| `--base-url` | `LLM_BASE_URL` | Server URL for `openai-compatible` |
 | `--chunk-size` | `10000` | Characters per chunk (minimum 500) |
-| `--max-tokens` | `16000` | Maximum output tokens per API call |
-| `--dry-run` | off | Show the plan without calling the API |
+| `--max-tokens` | `16000` | Maximum output tokens per API call (minimum 256) |
+| `--dry-run` | off | Show the plan without calling any API |
 | `--overwrite` | off | Replace an existing output file |
 
 Keep roughly 10 to 40 pairs per chunk. The script warns above 60, because a long JSON answer can be cut off and the chunk is then skipped. See `references/tuning.md`.
@@ -108,17 +128,25 @@ Cells that begin with `=`, `+`, `-` or `@` are prefixed with an apostrophe so sp
 
 ## Data and network use
 
-- The text of the PDF is sent to the Anthropic API, one chunk per request. This is the only network access. The scripts make no other connections.
-- The scripts read only the PDF and folder paths given to them, and the `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` environment variables.
+- The text of the PDF is sent, one chunk per request, to the API of the provider that was chosen:
+  - Anthropic: the Anthropic API
+  - OpenAI: `https://api.openai.com/v1` (default)
+  - Gemini: `https://generativelanguage.googleapis.com` (default)
+  - OpenAI-compatible: the URL the user sets in `LLM_BASE_URL` or `--base-url`
+- These are the only network connections. The scripts make no other connections.
+- The scripts read only the PDF and folder paths given to them, and these environment variables: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `LLM_BASE_URL`, and `ANTHROPIC_MODEL` (legacy). Key values are never printed.
+- The provider SDKs can also read their own standard settings if the user has set them, for example a base URL override or proxy variables. The scripts do not set or read these themselves.
+- If an `openai-compatible` base URL starts with `http://` and is not a local address, the script prints a warning: tell the user before continuing.
 - The scripts write only the output file given to them.
 - Before running on a document the user has not confirmed as shareable, ask for confirmation.
 
 ## Boundaries
 
-- Do not run the generator without a successful dry run and the user's approval of the cost estimate.
+- Do not run the generator without a successful dry run and the user's approval of the provider and cost estimate.
+- Do not let the provider be chosen silently when more than one key is set and the document is confidential. Ask the user, or set `--provider`.
 - Do not overwrite an existing file unless the user asks.
 - Do not modify the input PDF.
-- Do not install packages other than the three listed under Prerequisites.
+- Do not install packages other than the ones listed under Prerequisites.
 - If a run fails, report the exact error message. Do not change the scripts without the user's agreement.
 
 ## Troubleshooting
